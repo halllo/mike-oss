@@ -3,6 +3,7 @@ import { AppError } from "../../../lib/appError";
 import { teamOrgIdOf } from "../../../lib/personalOrgs";
 import { webSearchAccountFor, type WebSearchPlan } from "../../../lib/webSearch";
 import { buildGoogleWorkspaceTools } from "../../../lib/integrations/googleWorkspace";
+import { buildA2aAgentTools } from "../../../lib/a2a/agents";
 import {
   streamChatWithTools,
   resolveModel,
@@ -384,6 +385,8 @@ export async function runLLMStream(params: {
   /** Which feature the turn's model usage is recorded under; chat by default. */
   usageSurface?: import("../../../lib/llm").UsageSurface;
   signal?: AbortSignal;
+  /** When the turn began (a run's: when its run was claimed); now by default. */
+  turnStartedAt?: string;
   /** Let a route persist the completed turn before it signals stream success. */
   emitDone?: boolean;
   /** Add read-only app/project memory as an earliest untrusted reference turn. */
@@ -409,11 +412,15 @@ export async function runLLMStream(params: {
   /** Shares its answer's connector tools, web pages, case cache and document edits. */
   subagentRun?: {
     connectorTools: unknown[];
+    /** The parent's chat: the subagent's connector calls belong to it. */
+    chatId: string | null;
     webTurnState: WebTurnState;
     courtlistenerTurnState: CourtlistenerTurnState;
     turnEditState: TurnEditState;
     documentLocks: KeyedLock;
     documentsScoped: boolean;
+    /** When the parent's turn began. */
+    turnStartedAt: string;
     onToolStart: (name: string) => void;
     onUsage: (usage: TokenUsage, finishReason: string) => void;
     onToolBatch: (
@@ -467,6 +474,7 @@ export async function runLLMStream(params: {
       ? unsafeWrite(sanitizeAssistantSseChunk(chunk), opts)
       : unsafeWrite(sanitizeAssistantSseChunk(chunk));
   const isSubagent = subagentRun !== undefined;
+  const turnStartedAt = subagentRun?.turnStartedAt ?? params.turnStartedAt ?? new Date().toISOString();
   const researchTools = includeResearchTools ? COURTLISTENER_TOOLS : [];
   // The person's own connections for the workspace this conversation is in.
   const connectorTools =
@@ -477,6 +485,10 @@ export async function runLLMStream(params: {
         ...(await buildUserMcpTools(owner, db)),
         ...(await buildGoogleDriveTools(owner, db)),
         ...(await buildGoogleWorkspaceTools(owner, db)),
+        // A remote agent's answer comes back into the chat later, and most
+        // messages to one wait for an approval, so a surface that cannot ask
+        // for one (Word, tabular review) is not offered remote agents at all.
+        ...(connectorApprovals ? await buildA2aAgentTools(owner, db) : []),
       ];
     })());
   // A subagent's approvals pause its answer, which puts them to the user.
@@ -779,11 +791,13 @@ export async function runLLMStream(params: {
         signal: spawn.signal,
         subagentRun: {
           connectorTools,
+          chatId: conversationId ?? null,
           webTurnState: spawn.webTurnState,
           courtlistenerTurnState,
           turnEditState,
           documentLocks,
           documentsScoped: spawn.documentsScoped,
+          turnStartedAt,
           onToolStart: spawn.onToolStart,
           onUsage: spawn.onUsage,
           onToolBatch: spawn.onToolBatch,
@@ -1153,9 +1167,11 @@ export async function runLLMStream(params: {
                 userEmail,
                 orgId,
                 model: selectedModel,
+                chatId: subagentRun ? subagentRun.chatId : conversationId,
                 documentLocks,
                 documentsScoped: subagentRun?.documentsScoped,
                 signal,
+                turnStartedAt,
                 results: batch,
               },
             );

@@ -14,6 +14,7 @@
 // route needs to run the stream; it does not stream.
 import { AppError } from "../../lib/appError";
 import { getActiveAssistantTurn } from "../../lib/assistantTurnRuns";
+import { checkRunChatTurn, runClosedRefusal } from "../../lib/agentRunChats";
 import { reportError } from "../../lib/observability/sentry";
 import { type Db } from "../../lib/supabase";
 import {
@@ -130,6 +131,14 @@ export async function prepareChatStream(
          * or for one in a project.
          */
         requestedOrgId?: unknown;
+        /**
+         * The turn is a run's own, generated in the worker with nobody
+         * watching (modules/runs). It owns the chat, so the run's busy state
+         * does not refuse it, and every connector write waits for approval.
+         */
+        unattendedRun?: boolean;
+        /** Marks a stored user message nobody typed (chat_messages.origin). */
+        messageOrigin?: "a2a" | "remote_results" | null;
     },
 ): Promise<
     | { ok: true; prepared: PreparedChatStream }
@@ -394,6 +403,17 @@ export async function prepareChatStream(
         };
     }
 
+    if (args.chatId && !args.unattendedRun) {
+        try {
+            const runCheck = await checkRunChatTurn(db, chatId, {
+                answeringMessageId: args.askInputsResponse?.assistant_message_id ?? null,
+            });
+            if (!runCheck.ok) return runCheck;
+        } catch (error) {
+            return { ok: false, internal: true, error };
+        }
+    }
+
     devLog("[chat/stream] resolved chatId", chatId);
 
     const lastUser = [...messages].reverse().find((m) => m.role === "user");
@@ -426,6 +446,11 @@ export async function prepareChatStream(
                 detail: "The answers do not match the pending questions",
             };
         }
+        // The claim refuses a question of a run cancelled or expired since
+        // it was asked, so no approved action of that run runs.
+        if (appendResult === "run_canceled" || appendResult === "run_expired") {
+            return runClosedRefusal(appendResult === "run_expired" ? "expired" : "canceled");
+        }
         if (appendResult === "stale") {
             return {
                 ok: false,
@@ -439,8 +464,6 @@ export async function prepareChatStream(
         if (!completedTurnPersisted) {
             return { ok: false, status: 500, detail: "Failed to save message" };
         }
-        // The append above is the single-use claim; only now may an approved
-        // connector action run.
         approvalEvents = await runApprovedConnectorActions({
             db,
             chatId,
@@ -462,6 +485,7 @@ export async function prepareChatStream(
                 skill: lastUser.skill ?? null,
                 playbook: lastUser.playbook ?? null,
                 author_user_id: userId,
+                ...(args.messageOrigin ? { origin: args.messageOrigin } : {}),
             });
         if (userMessageError) {
             return { ok: false, internal: true, error: userMessageError };

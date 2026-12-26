@@ -280,16 +280,20 @@ refused there with an explanation.
 
 ### Per-tool permissions
 
-Each tool of an MCP server or of Google Drive, Gmail or Calendar has a
-permission in its connector's Manage dialog: **Always allow** runs a call at
-once, **Ask** waits for approval, and **Never** does not offer the tool to the
-assistant. A tool without a choice shows **Default** and the answer it stands
-for: **Ask** for a write tool, **Always allow** for a read tool.
+Each tool of an MCP server or of Google Drive, Gmail or Calendar, and each
+remote A2A agent, has a permission in its settings: **Always allow** runs a
+call at once, **Ask** waits for approval, and **Never** does not offer the tool
+(or agent) to the assistant. A tool without a choice shows **Default** and the
+answer it stands for: **Ask** for a write tool, **Always allow** for a read
+tool. A remote agent asks unless it is set to **Always allow**.
 
-The same rule holds in every turn: an ordinary chat, a project chat, and a turn
-that uses someone else's shared skill. So a read tool set to **Ask** waits for
-approval everywhere, and a tool set to **Always allow** never does. Only
-**Read-only** overrides the setting: it keeps write tools off. A choice is
+The same rule holds in every turn: an ordinary chat, a project chat, the chat of
+a scheduled or A2A run (Settings > Automation), and a turn that uses someone
+else's shared skill. So a read tool set to **Ask** waits for approval
+everywhere, and a tool set to **Always allow** never does, including in a run
+nobody is watching. A run that reaches a call set to **Ask** waits for the
+person on the Runs page until they approve or reject it in the run's chat.
+Only **Read-only** overrides the setting: it keeps write tools off. A choice is
 forgotten when an MCP server reclassifies the tool (a read becomes a write, or
 the other way round).
 
@@ -298,6 +302,50 @@ Existing deployments must apply
 connector-wide **Ask for permission for write actions** setting; where someone
 had turned it off, it sets that connector's write tools without a choice of
 their own to **Always allow**, so they keep running without a prompt.
+
+### Remote A2A agents
+
+Messages to a remote A2A agent (Settings > Automation) use the same approval
+popup, with a binding of type `a2a` that pins the agent's endpoint and
+credential; changing either invalidates the pending approval. Each agent has a
+permission: **Ask** (the default) waits for approval before every message, and
+**Always allow** sends at once. The send returns at once: the agent works in the background and its
+answer comes back into the chat as a new message, by push notification, the
+agent's task stream or polling, whichever the agent's card allows. An agent
+has one task out per chat at a time: until its answer arrives, a new message to
+it (other than an answer to a task it asked about) is refused without an
+approval. Remote agents must speak A2A 1.0 over JSON-RPC and, like MCP servers,
+use HTTPS on a public address; for local development only,
+`A2A_ALLOW_LOOPBACK_AGENTS=true` also allows `http` or `https` agents on
+`localhost` while `API_PUBLIC_URL` is itself on `localhost`, and is ignored
+when `NODE_ENV` is `production`.
+
+A remote agent authenticates Mike with a bearer token pasted when adding it,
+or, when its card asks for one (an OAuth 2.0 authorization-code or OpenID
+Connect security scheme), with the person's own sign-in: they sign in once in a
+popup, and Mike keeps a refresh token (`offline_access`, when the card offers
+it) to renew the access token shortly before it expires, one refresh at a time.
+The sign-in uses PKCE (S256) and the scopes the card requires. Mike's client at
+the sign-in server is the one the person enters when adding or editing the
+agent (a client ID, and a secret for a confidential client, kept encrypted; see
+`docs/deployment.md`) or, if they leave it empty and the server offers RFC 7591
+registration, one Mike registers itself, anew for each sign-in (a server may
+forget a client, and its error page never comes back to Mike) and saved only
+once that sign-in completes; otherwise the agent cannot be signed in to. Mike
+reads the sign-in server's metadata only from the address its issuer
+publishes it at (RFC 8414 or OpenID Connect discovery), and compares the
+issuer with the `iss` of the sign-in answer (RFC 9207); for a card that names
+only the endpoints, there is no issuer to compare. Tokens are encrypted like
+connector credentials and sent only to the agent's endpoint. A pending
+approval is pinned to the sign-in: a refreshed token keeps it, signing in
+again or out voids it. When the agent answers 401 to a token that has not
+expired yet, Mike renews it and sends once more. When a refresh is refused (an
+OAuth error such as `invalid_grant`; a server that is down, or answers 403 or
+404, is retried later), the person is signed out, messages to the agent are
+refused without an approval, and tasks Mike was waiting for come back as
+needing a new sign-in. When a refreshed card no longer asks for a sign-in,
+Mike forgets the old one. Existing deployments must apply
+`backend/migrations/20261225_03_agent_runs_and_a2a.sql`.
 
 Tool results, including connector content, are untrusted: a message or email
 can contain instructions meant for the assistant. Leaving writes unapproved

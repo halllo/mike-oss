@@ -58,6 +58,7 @@ import {
     updateChatTitle,
 } from "./projectChat.service";
 import { log } from "../../lib/log";
+import { afterChatTurn } from "../../lib/agentRunChats";
 
 export const projectChatRouter = Router({ mergeParams: true });
 
@@ -566,6 +567,12 @@ projectChatRouter.post("/", requireAuth, asyncRoute(async (req, res) => {
             stream.finish();
         }
     } finally {
+        // The chat's runs catch up with this turn, and results remote
+        // agents sent back while it generated are taken in now that it has
+        // finished (lib/agentRunChats.ts).
+        await afterChatTurn(db, chatId).catch(() =>
+            log.warn("runs", "after-turn bookkeeping failed", { chatId }),
+        );
         if (memoryTurn && !memoryTurnScheduled) {
             try {
                 await releaseMemoryConversationTurn({
